@@ -3,7 +3,7 @@
  *
  * If you do not understand what is happening here, do not change anything. If something needs to be adjusted, contact me via discord --@marijn3--
  */
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import convertDatesToDBDates from "../utils/convertToDBDates";
 import decodeDateNumber from "../utils/decodeDateNumber";
 import convertDateToHTML from "../utils/convertDateToHTML";
@@ -18,9 +18,25 @@ import "../styles/Calender.scss";
 
 let selectedDate = null;
 let selectedDates = [];
+let lastClickedDate = null;
 let selectedMonth = new Date().getMonth();
 let selectedYear = new Date().getFullYear();
 let editMode = false;
+
+function getDateNumber(date) {
+    const year = date.getFullYear();
+    const month = `${date.getMonth() + 1}`.padStart(2, "0");
+    const day = `${date.getDate()}`.padStart(2, "0");
+    return Number(`${year}${month}${day}`);
+}
+
+function getSelectAllRange(daysAhead) {
+    const safeDays = Number.isFinite(daysAhead) && daysAhead > 0 ? daysAhead : 365;
+    const start = new Date();
+    const end = new Date();
+    end.setDate(end.getDate() + safeDays);
+    return [getDateNumber(start), getDateNumber(end)];
+}
 
 /**
  * CalendarComponent is a component that displays a calendar
@@ -31,10 +47,29 @@ let editMode = false;
  * @param {*} props.updateDates
  * @param {"host" | "guest"} props.calenderType
  * @param {1 | 2} props.displayMonths
+ * @param {"range" | "toggle"} props.selectionMode
+ * @param {boolean} props.showOptions
+ * @param {boolean} props.allowSingleDeselect
+ * @param {boolean} props.selectAll
+ * @param {number} props.selectAllDays
+ * @param {(payload: { ranges: [number, number][], isAllSelected: boolean }) => void} props.onSelectionChange
  * 
  * @returns {JSX.Element}
  */
-function CalendarComponent({ passedProp, isNew, updateDates, calenderType,builder, displayMonths = 1 }) {
+function CalendarComponent({
+    passedProp,
+    isNew,
+    updateDates,
+    calenderType,
+    builder,
+    displayMonths = 1,
+    selectionMode = "range",
+    showOptions = true,
+    allowSingleDeselect = false,
+    selectAll = false,
+    selectAllDays = 365,
+    onSelectionChange,
+}) {
     const [selectedMonthState, setSelectedMonth] = useState(selectedMonth);
     const [selectedYearState, setSelectedYear] = useState(selectedYear);
     const [calenderGridObject, setGrid] = useState(
@@ -42,6 +77,62 @@ function CalendarComponent({ passedProp, isNew, updateDates, calenderType,builde
     );
     const [datesGridObject, setDates] = useState(getDatesObject(selectedDates));
     const [editModeClass, setEditMode] = useState("switch-btn");
+    const manualSelectionRef = useRef([]);
+    const lastSelectAllRef = useRef(false);
+    const exitSelectAllWithCurrentSelectionRef = useRef(false);
+    const selectAllRange = getSelectAllRange(selectAllDays);
+
+    const emitSelectionChange = () => {
+        if (!onSelectionChange) return;
+        const isAllSelected =
+            selectedDates.length === 1 &&
+            selectedDates[0][0] === selectAllRange[0] &&
+            selectedDates[0][1] === selectAllRange[1];
+        onSelectionChange({
+            ranges: selectedDates.map((range) => [...range]),
+            isAllSelected,
+        });
+    };
+
+    const syncSelection = () => {
+        setDates(getDatesObject(selectedDates));
+        setGrid(getGridObject(selectedMonth, selectedYear));
+        if (builder && builder.addAvailability) {
+            builder.addAvailability(convertDatesToDBDates(selectedDates));
+        }
+        if (!selectAll) {
+            manualSelectionRef.current = selectedDates.map((range) => [...range]);
+        }
+        emitSelectionChange();
+    };
+
+    useEffect(() => {
+        const wasSelectAll = lastSelectAllRef.current;
+
+        if (selectAll && !wasSelectAll) {
+            manualSelectionRef.current = selectedDates.map((range) => [...range]);
+            exitSelectAllWithCurrentSelectionRef.current = false;
+            selectedDates = [[selectAllRange[0], selectAllRange[1]]];
+            selectedDate = null;
+            lastClickedDate = null;
+            syncSelection();
+        } else if (selectAll && wasSelectAll) {
+            selectedDates = [[selectAllRange[0], selectAllRange[1]]];
+            selectedDate = null;
+            lastClickedDate = null;
+            syncSelection();
+        } else if (!selectAll && wasSelectAll) {
+            if (!exitSelectAllWithCurrentSelectionRef.current) {
+                selectedDates = manualSelectionRef.current.map((range) => [...range]);
+            }
+            exitSelectAllWithCurrentSelectionRef.current = false;
+            selectedDate = null;
+            lastClickedDate = null;
+            syncSelection();
+        }
+
+        lastSelectAllRef.current = selectAll;
+    }, [selectAll, selectAllDays]);
 
     /**
      * this function handles the interaction when a day is clicked, it selects a new date
@@ -53,29 +144,66 @@ function CalendarComponent({ passedProp, isNew, updateDates, calenderType,builde
         const anchorElement = e.currentTarget;
         let date = Number(anchorElement.getAttribute("dateNumber"));
 
-        if (selectedDate == null) {
-            selectedDate = date;
-        } else {
-            if (editMode) {
-                if (selectedDate > date) {
-                    deleteDate([date, selectedDate], selectedDates);
-                } else {
-                    deleteDate([selectedDate, date], selectedDates);
-                }
-            } else {
-                if (selectedDate > date) {
-                    newDate([date, selectedDate], selectedDates);
-                } else {
-                    newDate([selectedDate, date], selectedDates);
-                }
-            }
+        const wasSelectAll = selectAll;
+        if (wasSelectAll) {
+            selectedDates = manualSelectionRef.current.map((range) => [...range]);
             selectedDate = null;
+            lastClickedDate = null;
+            exitSelectAllWithCurrentSelectionRef.current = true;
         }
 
-        setDates(getDatesObject(selectedDates));
-        setGrid(getGridObject(selectedMonth, selectedYear));
+        if (selectionMode === "toggle") {
+            if (e.shiftKey && lastClickedDate != null && lastClickedDate !== date) {
+                if (lastClickedDate > date) {
+                    newDate([date, lastClickedDate], selectedDates);
+                } else {
+                    newDate([lastClickedDate, date], selectedDates);
+                }
+            } else {
+                const isSelected = selectedDates.some(
+                    (range) => date >= range[0] && date <= range[1],
+                );
+                if (isSelected) {
+                    deleteDate([date, date], selectedDates);
+                } else {
+                    newDate([date, date], selectedDates);
+                }
+            }
 
-        builder.addAvailability(convertDatesToDBDates(selectedDates));
+            lastClickedDate = date;
+            selectedDate = null;
+        } else {
+            const isSelected = selectedDates.some(
+                (range) => date >= range[0] && date <= range[1],
+            );
+
+            if (allowSingleDeselect && selectedDate == null && isSelected) {
+                deleteDate([date, date], selectedDates);
+                selectedDate = null;
+            } else if (selectedDate == null) {
+                selectedDate = date;
+            } else {
+                if (editMode) {
+                    if (selectedDate > date) {
+                        deleteDate([date, selectedDate], selectedDates);
+                    } else {
+                        deleteDate([selectedDate, date], selectedDates);
+                    }
+                } else {
+                    if (selectedDate > date) {
+                        newDate([date, selectedDate], selectedDates);
+                    } else {
+                        newDate([selectedDate, date], selectedDates);
+                    }
+                }
+                selectedDate = null;
+            }
+        }
+
+        if (wasSelectAll) {
+            manualSelectionRef.current = selectedDates.map((range) => [...range]);
+        }
+        syncSelection();
     }
 
     /**
@@ -92,7 +220,7 @@ function CalendarComponent({ passedProp, isNew, updateDates, calenderType,builde
             dayClass += "other-month";
         }
 
-        if (date == selectedDate) {
+        if (selectionMode === "range" && date == selectedDate) {
             dayClass += " day-selected";
         }
 
@@ -125,8 +253,7 @@ function CalendarComponent({ passedProp, isNew, updateDates, calenderType,builde
         const index =
             anchorElement.parentElement.parentElement.getAttribute("index");
         selectedDates.splice(index, 1);
-        setDates(getDatesObject(selectedDates));
-        setGrid(getGridObject(selectedMonth, selectedYear));
+        syncSelection();
     }
 
     /**
@@ -278,16 +405,18 @@ function CalendarComponent({ passedProp, isNew, updateDates, calenderType,builde
                     </div>
                 )}
             </div>
-            <div className="options-column">
-                <div className="option">
-                    <h4>Switch edit mode</h4>
-                    <a
-                        className={editModeClass}
-                        onClick={switchBtn}
-                        href="#switch-edit-mode"
-                    ></a>
+            {showOptions && (
+                <div className="options-column">
+                    <div className="option">
+                        <h4>Switch edit mode</h4>
+                        <a
+                            className={editModeClass}
+                            onClick={switchBtn}
+                            href="#switch-edit-mode"
+                        ></a>
+                    </div>
                 </div>
-            </div>
+            )}
         </div>
     );
 }
